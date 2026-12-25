@@ -1,6 +1,6 @@
 // Unit tests: reading, changing, quoting and what is not an INI file.
 from "std" import String, Vec, Xoshiro256, Suite, T, suiteInit, test, suiteRun, expectEq, expectTrue, expectFalse
-from "../index" import Ini, parseIni
+from "../src/index" import Ini, parseIni
 
 fn read(text: str) -> Ini {
     local s = String(text)

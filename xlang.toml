@@ -1,5 +1,6 @@
 [package]
 name = "xl-ini"
 description = "INI files that keep their comments and order when they are changed"
+root = "src"
 
 [dependencies]

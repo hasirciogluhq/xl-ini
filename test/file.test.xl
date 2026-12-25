@@ -1,6 +1,6 @@
 // Unit tests: loading and saving a file.
 from "std" import String, files, format, sysClockNanos, Suite, T, suiteInit, test, suiteRun, expectEq, expectTrue
-from "../index" import Ini, loadIni
+from "../src/index" import Ini, loadIni
 
 fn saving(t: *T) {
     local path = format("xl-ini-{}.ini", sysClockNanos())
