@@ -1,0 +1,24 @@
+// The examples of README.md; test/demo.out holds what this prints.
+from "std" import print, println, String
+from "../index" import parseIni
+
+@entry fn main() -> i32 {
+    local text = String("; who may connect\n[server]\nhost = localhost\nport = 8080\n\n[log]\nverbose = yes\n")
+    local config = parseIni(&text).unwrap()
+    println("{}:{}", &config.getOr("server", "host", "0.0.0.0"), config.getI64("server", "port").unwrapOr(80))
+    println("verbose: {}", config.getBool("log", "verbose").unwrapOr(false))
+
+    config.set("server", "host", "example.com")
+    config.set("server", "motd", "hi; there")
+    config.set("tls", "cert", "/etc/cert.pem")
+    config.removeSection("log")
+    print(&config.toText())
+
+    local broken = String("[server]\nport\n")
+    local result = parseIni(&broken)
+    if result.isErr() {
+        local e = result.unwrapErr()
+        println("line {}: {}", e.line, &e.message)
+    }
+    return 0
+}

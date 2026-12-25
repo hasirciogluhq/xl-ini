@@ -1,0 +1,227 @@
+// An INI file in memory: sections of `key = value` pairs, and every line in between.
+from "std" import Option, Result, String, Vec, files, format
+from "std/io/fs" import fsReadAllString, fsWrite
+from "std/str/num" import toF64, toI64
+from "line" import Line, LineKind, pairLine, readLine, sectionLine, writable
+
+/// Why a text is not an INI file. `line` counts from 1; it is 0 when the file could not be read.
+export class IniError {
+    line: usize
+    message: String
+
+    fn init(self, line: usize, message: str) {
+        self.line = line
+        self.message = String(message)
+    }
+}
+
+/// Pairs before the first section belong to the section "". Names are compared as they are, case included. A section may stand in
+/// the file more than once; its parts count as one.
+export class Ini {
+    lines: Vec<Line>
+    newline: String
+
+    fn init(self) {
+        self.lines = Vec<Line>()
+        self.newline = String("\n")
+    }
+
+    /// The value of `key`; the last one when the key is there more than once.
+    fn get(self, section: str, key: str) -> Option<String> {
+        local at = self.find(section, key)
+        if at < 0 { return Option.None }
+        return Option.Some(self.lines.get(at as usize).value.clone())
+    }
+
+    fn getOr(self, section: str, key: str, fallback: str) -> String {
+        return self.get(section, key).unwrapOr(String(fallback))
+    }
+
+    /// Every value of a key that is there more than once, in order.
+    fn getAll(self, section: str, key: str) -> Vec<String> {
+        local out = Vec<String>()
+        local inside = section.len == 0
+        for line in self.lines {
+            if line.kind == LineKind.Section { inside = line.name.equals(section) }
+            if inside && line.kind == LineKind.Pair && line.name.equals(key) { out.push(line.value.clone()) }
+        }
+        return out
+    }
+
+    /// The value as a number; `None` when it is missing or is not one.
+    fn getI64(self, section: str, key: str) -> Option<i64> {
+        local text = self.getOr(section, key, "")
+        local n: i64 = 0
+        return toI64(&text, &n) ? Option.Some(n) : Option.None
+    }
+
+    fn getF64(self, section: str, key: str) -> Option<f64> {
+        local text = self.getOr(section, key, "")
+        local x = 0.0
+        return toF64(&text, &x) ? Option.Some(x) : Option.None
+    }
+
+    /// `true`, `yes`, `on` and `1` against `false`, `no`, `off` and `0`, in any case; `None` for anything else.
+    fn getBool(self, section: str, key: str) -> Option<bool> {
+        local text = self.getOr(section, key, "")
+        for word in ["true", "yes", "on", "1"] { if text.equalsIgnoreCase(*word) { return Option.Some(true) } }
+        for word in ["false", "no", "off", "0"] { if text.equalsIgnoreCase(*word) { return Option.Some(false) } }
+        return Option.None
+    }
+
+    fn has(self, section: str, key: str) -> bool {
+        return self.find(section, key) >= 0
+    }
+
+    fn hasSection(self, section: str) -> bool {
+        if section.len == 0 { return true }
+        for line in self.lines { if line.kind == LineKind.Section && line.name.equals(section) { return true } }
+        return false
+    }
+
+    /// The names of the sections in order, each one once, without "".
+    fn sections(self) -> Vec<String> {
+        local out = Vec<String>()
+        for line in self.lines { if line.kind == LineKind.Section { addNew(&out, &line.name) } }
+        return out
+    }
+
+    /// The keys of a section in order, each one once.
+    fn keys(self, section: str) -> Vec<String> {
+        local out = Vec<String>()
+        local inside = section.len == 0
+        for line in self.lines {
+            if line.kind == LineKind.Section { inside = line.name.equals(section) }
+            if inside && line.kind == LineKind.Pair { addNew(&out, &line.name) }
+        }
+        return out
+    }
+
+    /// Changes the value of `key`, or adds the key and the section if they are missing. False, and nothing changes, when an INI file
+    /// cannot hold such a name: an empty one, or one with a line break, `=` or `:` in a key, or `]` in a section.
+    fn set(self, section: str, key: str, value: str) -> bool {
+        local at = self.find(section, key)
+        if at < 0 { return self.add(section, key, value) }
+        self.lines.get(at as usize).change(value)
+        return true
+    }
+
+    /// `set` that keeps the pairs `key` already has, for keys that may be there more than once.
+    fn add(self, section: str, key: str, value: str) -> bool {
+        if !writable(key, true) || (section.len > 0 && !writable(section, false)) { return false }
+        // Behind the last pair of the section, or its header.
+        local inside = section.len == 0
+        local at: i64 = -1
+        for line, i in self.lines {
+            if line.kind == LineKind.Section { inside = line.name.equals(section) }
+            if inside && line.kind != LineKind.Other { at = i as i64 }
+        }
+        if at >= 0 || section.len == 0 {
+            self.lines.insert((at + 1) as usize, pairLine(key, value))
+            if at < 0 && self.lines.length() > 1 && self.lines.get(1).raw.length() > 0 {
+                self.lines.insert(1, Line(LineKind.Other, String()))
+            }
+            return true
+        }
+        if self.lines.length() > 0 && self.lines.last().raw.length() > 0 { self.lines.push(Line(LineKind.Other, String())) }
+        self.lines.push(sectionLine(section))
+        self.lines.push(pairLine(key, value))
+        return true
+    }
+
+    /// Removes every pair with that key and says whether there was one.
+    fn remove(self, section: str, key: str) -> bool {
+        local before = self.lines.length()
+        while true {
+            local at = self.find(section, key)
+            if at < 0 { return self.lines.length() < before }
+            self.lines.remove(at as usize)
+        }
+        return false
+    }
+
+    /// Removes a section with everything in it, comments too, and says whether it was there. For "" the pairs before the first section.
+    fn removeSection(self, section: str) -> bool {
+        local kept = Vec<Line>()
+        local inside = section.len == 0
+        local removed = false
+        while self.lines.length() > 0 {
+            local line = self.lines.pop()
+            kept.push(line)
+        }
+        while kept.length() > 0 {
+            local line = kept.pop()
+            if line.kind == LineKind.Section { inside = line.name.equals(section) }
+            if inside && (section.len > 0 || line.kind == LineKind.Pair) { removed = true } else { self.lines.push(line) }
+        }
+        return removed
+    }
+
+    /// The text of the file. Lines that were not changed are as they were read.
+    fn toText(self) -> String {
+        local out = String()
+        for line in self.lines {
+            out.append(&line.raw)
+            out.append(&self.newline)
+        }
+        return out
+    }
+
+    /// Writes the file and says whether that worked.
+    fn save(self, path: *String) -> bool {
+        local text = self.toText()
+        return fsWrite(path.cstr(), text.asStr())
+    }
+
+    /// Where the last pair with this key is, or -1.
+    fn find(self, section: str, key: str) -> i64 {
+        local inside = section.len == 0
+        local at: i64 = -1
+        for line, i in self.lines {
+            if line.kind == LineKind.Section { inside = line.name.equals(section) }
+            if inside && line.kind == LineKind.Pair && line.name.equals(key) { at = i as i64 }
+        }
+        return at
+    }
+}
+
+fn addNew(names: *Vec<String>, name: *String) {
+    for known in *names { if known.equals(name) { return } }
+    names.push(name.clone())
+}
+
+export fn parseIni(text: *String) -> Result<Ini, IniError> {
+    return parseIni(text, false)
+}
+
+/// With `inlineComments` a `;` or `#` behind a space ends a value, unless the value is in quotes.
+export fn parseIni(text: *String, inlineComments: bool) -> Result<Ini, IniError> {
+    local ini = Ini()
+    local all = text.asStr()
+    local at: usize = text.startsWith("\xEF\xBB\xBF") ? 3 : 0           // a byte order mark
+    while at < all.len {
+        local end = at
+        while end < all.len && all[end] != b'\n' { end++ }
+        local stop = end
+        if stop > at && all[stop - 1] == b'\r' {
+            stop--
+            ini.newline = String("\r\n")
+        }
+        local problem = ""
+        local line = readLine(all[at..stop], inlineComments, &problem)
+        if problem.len > 0 { return Result.Err(IniError(ini.lines.length() + 1, problem)) }
+        ini.lines.push(line)
+        at = end + 1
+    }
+    return Result.Ok(ini)
+}
+
+export fn loadIni(path: *String) -> Result<Ini, IniError> {
+    return loadIni(path, false)
+}
+
+export fn loadIni(path: *String, inlineComments: bool) -> Result<Ini, IniError> {
+    if !files.exists(path) || files.isDir(path) { return Result.Err(IniError(0, format("{} is not a file", path).asStr())) }
+    local text = fsReadAllString(path.cstr())
+    return parseIni(&text, inlineComments)
+}

@@ -1,0 +1,11 @@
+localhost:8080
+verbose: true
+; who may connect
+[server]
+host = example.com
+port = 8080
+motd = "hi; there"
+
+[tls]
+cert = /etc/cert.pem
+line 2: expected `key = value`

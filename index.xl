@@ -1,0 +1,2 @@
+// xl-ini: reading, changing and writing INI files.
+export { Ini, IniError, parseIni, loadIni } from "ini"
