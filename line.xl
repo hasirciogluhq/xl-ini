@@ -1,0 +1,191 @@
+// One line of an INI file: what it says and how a value is written into it.
+from "std" import String
+
+export enum LineKind: u8 {
+    Other = 0           // blank or a comment
+    Section = 1
+    Pair = 2
+}
+
+/// `raw` is the line as it stands in the file, without its end. The value stands in it from `first` up to `end`.
+export class Line {
+    kind: LineKind
+    raw: String
+    name: String        // of the section, or the key
+    value: String
+    first: usize
+    end: usize
+
+    fn init(self, kind: LineKind, raw: String) {
+        self.kind = kind
+        self.raw = raw
+        self.name = String()
+        self.value = String()
+        self.first = 0
+        self.end = 0
+    }
+
+    /// Changes the value and leaves the rest of the line, such as spaces and a comment after it, alone.
+    fn change(self, value: str) {
+        local text = quoted(value)
+        local raw = String(self.raw.asStr()[0..self.first])
+        raw.append(&text)
+        raw.append(self.raw.asStr()[self.end..self.raw.length()])
+        self.raw = raw
+        self.end = self.first + text.length()
+        self.value = String(value)
+    }
+}
+
+export fn sectionLine(name: str) -> Line {
+    local raw = String("[")
+    raw.append(name)
+    raw.append("]")
+    local line = Line(LineKind.Section, raw)
+    line.name = String(name)
+    return line
+}
+
+export fn pairLine(key: str, value: str) -> Line {
+    local raw = String(key)
+    raw.append(" = ")
+    local line = Line(LineKind.Pair, raw)
+    line.name = String(key)
+    line.first = line.raw.length()
+    line.end = line.first
+    line.change(value)
+    return line
+}
+
+fn isSpace(c: u8) -> bool { return c == b' ' || c == b'\t' }
+
+/// Whether `name` can stand in a section header or in front of a `=`.
+export fn writable(name: str, key: bool) -> bool {
+    if name.len == 0 || isSpace(name[0]) || isSpace(name[name.len - 1]) { return false }
+    if key && (name[0] == b'[' || name[0] == b';' || name[0] == b'#') { return false }
+    for i in 0..name.len {
+        local c = name[i]
+        if c == b'\n' || c == b'\r' || (key && (c == b'=' || c == b':')) || (!key && c == b']') { return false }
+    }
+    return true
+}
+
+/// `value` as it is written: in double quotes when reading it back would give something else.
+fn quoted(value: str) -> String {
+    local plain = value.len == 0 || !(isSpace(value[0]) || isSpace(value[value.len - 1]) || value[0] == b'"' || value[0] == b'\'')
+    for i in 0..value.len {
+        local c = value[i]
+        if c == b'\n' || c == b'\r' || c == b';' || c == b'#' { plain = false }     // `;` and `#`: other readers take a comment
+    }
+    if plain { return String(value) }
+    local out = String("\"")
+    for i in 0..value.len {
+        switch value[i] {
+            case b'\n' { out.append("\\n") }
+            case b'\r' { out.append("\\r") }
+            case b'\\' { out.append("\\\\") }
+            case b'"' { out.append("\\\"") }
+            default { out.push(value[i]) }
+        }
+    }
+    out.push(b'"')
+    return out
+}
+
+fn unescaped(text: str) -> String {
+    local out = String()
+    local i: usize = 0
+    while i < text.len {
+        local c = text[i]
+        if c == b'\\' && i + 1 < text.len {
+            i++
+            switch text[i] {
+                case b'n' { c = b'\n' }
+                case b'r' { c = b'\r' }
+                case b't' { c = b'\t' }
+                case b'"', b'\\' { c = text[i] }
+                default { out.push(b'\\')
+                    c = text[i] }
+            }
+        }
+        out.push(c)
+        i++
+    }
+    return out
+}
+
+/// Where the quoted text that starts at `at` ends, behind its closing quote; 0 when nothing closes it.
+fn quoteEnd(raw: str, at: usize) -> usize {
+    local quote = raw[at]
+    local i = at + 1
+    while i < raw.len {
+        if quote == b'"' && raw[i] == b'\\' { i++ } else if raw[i] == quote { return i + 1 }
+        i++
+    }
+    return 0
+}
+
+/// Reads one line. `problem` gets the reason when it is not one an INI file may have.
+export fn readLine(text: str, inlineComments: bool, problem: *str) -> Line {
+    local first: usize = 0
+    local end = text.len
+    while first < end && isSpace(text[first]) { first++ }
+    while end > first && isSpace(text[end - 1]) { end-- }
+    local raw = String(text)
+    if first == end || text[first] == b';' || text[first] == b'#' { return Line(LineKind.Other, raw) }
+
+    if text[first] == b'[' {
+        local close = first
+        while close < end && text[close] != b']' { close++ }
+        local line = Line(LineKind.Section, raw)
+        if close == end {
+            *problem = "the section has no `]`"
+            return line
+        }
+        local rest = close + 1
+        while rest < end && isSpace(text[rest]) { rest++ }
+        if rest < end && text[rest] != b';' && text[rest] != b'#' { *problem = "text after the `]` of a section" }
+        line.name = String(text[first + 1..close]).trim()
+        if line.name.length() == 0 { *problem = "the section has no name" }
+        return line
+    }
+
+    local line = Line(LineKind.Pair, raw)
+    local sign = first
+    while sign < end && text[sign] != b'=' && text[sign] != b':' { sign++ }
+    line.name = String(text[first..sign]).trimEnd()
+    if line.name.length() == 0 { *problem = "the key is missing" }
+    if sign == end {
+        *problem = "expected `key = value`"
+        return line
+    }
+    local start = sign + 1
+    while start < end && isSpace(text[start]) { start++ }
+
+    if start < end && (text[start] == b'"' || text[start] == b'\'') {
+        local close = quoteEnd(text, start)
+        local rest = close
+        while rest < end && isSpace(text[rest]) { rest++ }
+        // Quotes that are only a part of the value stay in it.
+        if close > 0 && close <= end && (rest == end || (inlineComments && (text[rest] == b';' || text[rest] == b'#'))) {
+            local inner = text[start + 1..close - 1]
+            line.value = text[start] == b'"' ? unescaped(inner) : String(inner)
+            line.first = start
+            line.end = close
+            return line
+        }
+    }
+    if inlineComments {
+        for i in start..end {
+            if (text[i] == b';' || text[i] == b'#') && isSpace(text[i - 1]) {
+                end = i
+                while end > start && isSpace(text[end - 1]) { end-- }
+                break
+            }
+        }
+    }
+    line.value = String(text[start..end])
+    line.first = start
+    line.end = end
+    return line
+}

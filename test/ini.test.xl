@@ -1,0 +1,157 @@
+// Unit tests: reading, changing, quoting and what is not an INI file.
+from "std" import String, Vec, Xoshiro256, Suite, T, suiteInit, test, suiteRun, expectEq, expectTrue, expectFalse
+from "../index" import Ini, parseIni
+
+fn read(text: str) -> Ini {
+    local s = String(text)
+    return parseIni(&s).unwrap()
+}
+
+fn same(t: *T, got: String, want: str) {
+    expectTrue(t, got.equals(want))
+}
+
+fn joined(names: Vec<String>) -> String {
+    local out = String()
+    for name in names {
+        out.append(name)
+        out.push(b',')
+    }
+    return out
+}
+
+fn reading(t: *T) {
+    local ini = read("top = 1\n# note\n[a]\nx=1\n  y : two words  \nz =\n\n[ b c ] ; note\nurl = http://x/?a=b\n[a]\nx = 3\n")
+    same(t, ini.getOr("", "top", ""), "1")
+    same(t, ini.getOr("a", "y", ""), "two words")
+    same(t, ini.getOr("a", "x", ""), "3")
+    same(t, joined(ini.getAll("a", "x")), "1,3,")
+    same(t, ini.getOr("b c", "url", ""), "http://x/?a=b")
+    expectTrue(t, ini.has("a", "z"))
+    same(t, ini.getOr("a", "z", "none"), "")
+    expectFalse(t, ini.has("a", "top"))
+    expectTrue(t, ini.get("b", "url").isNone())
+    same(t, joined(ini.sections()), "a,b c,")
+    same(t, joined(ini.keys("a")), "x,y,z,")
+    same(t, joined(ini.keys("")), "top,")
+    expectTrue(t, ini.hasSection("a") && !ini.hasSection("c"))
+}
+
+fn typed(t: *T) {
+    local ini = read("n = -42\nf = 2.5\nyes = On\nno = FALSE\nword = maybe\n")
+    expectEq(t, ini.getI64("", "n").unwrapOr(0), -42)
+    expectTrue(t, ini.getI64("", "f").isNone())
+    expectTrue(t, ini.getF64("", "f").unwrapOr(0.0) == 2.5)
+    expectTrue(t, ini.getBool("", "yes").unwrapOr(false))
+    expectFalse(t, ini.getBool("", "no").unwrapOr(true))
+    expectTrue(t, ini.getBool("", "word").isNone())
+    expectTrue(t, ini.getBool("", "missing").isNone())
+}
+
+fn quotes(t: *T) {
+    local ini = read("a = \"  x \"\nb = 'C:\\new'\nc = \"1\\t2\\\"3\\\\ \\q\"\nd = \"x\" and \"y\"\ne = \"open\nf = C:\\new\ng = \"\"\n")
+    same(t, ini.getOr("", "a", ""), "  x ")
+    same(t, ini.getOr("", "b", ""), "C:\\new")
+    same(t, ini.getOr("", "c", ""), "1\t2\"3\\ \\q")
+    same(t, ini.getOr("", "d", ""), "\"x\" and \"y\"")
+    same(t, ini.getOr("", "e", ""), "\"open")
+    same(t, ini.getOr("", "f", ""), "C:\\new")
+    same(t, ini.getOr("", "g", "none"), "")
+}
+
+fn comments(t: *T) {
+    local text = String("a = x ; note\nb = #fff\nc = \"1 ; 2\" # note\nd = x;y\n")
+    local with = parseIni(&text, true).unwrap()
+    same(t, with.getOr("", "a", ""), "x")
+    same(t, with.getOr("", "b", "none"), "")
+    same(t, with.getOr("", "c", ""), "1 ; 2")
+    same(t, with.getOr("", "d", ""), "x;y")
+    with.set("", "a", "longer")
+    with.set("", "c", "3")
+    same(t, with.toText(), "a = longer ; note\nb = #fff\nc = 3 # note\nd = x;y\n")
+    local without = parseIni(&text).unwrap()
+    same(t, without.getOr("", "a", ""), "x ; note")
+    same(t, without.getOr("", "b", ""), "#fff")
+}
+
+fn changing(t: *T) {
+    local ini = read("; top\n[a]\n  x=1\n; about y\ny   =   2\n\n[b]\nz = 3\n")
+    ini.set("a", "x", "10")
+    ini.set("a", "w", "4")
+    ini.set("c", "k", "5")
+    ini.set("", "t", "6")
+    same(t, ini.toText(), "t = 6\n\n; top\n[a]\n  x=10\n; about y\ny   =   2\nw = 4\n\n[b]\nz = 3\n\n[c]\nk = 5\n")
+    ini.add("b", "z", "33")
+    same(t, joined(ini.getAll("b", "z")), "3,33,")
+    expectTrue(t, ini.remove("b", "z"))
+    expectFalse(t, ini.remove("b", "z"))
+    expectTrue(t, ini.removeSection("a"))
+    expectFalse(t, ini.removeSection("a"))
+    same(t, ini.toText(), "t = 6\n\n; top\n[b]\n\n[c]\nk = 5\n")
+    expectTrue(t, ini.removeSection(""))
+    same(t, ini.toText(), "\n; top\n[b]\n\n[c]\nk = 5\n")
+}
+
+fn fresh(t: *T) {
+    local ini = Ini()
+    same(t, ini.toText(), "")
+    ini.set("", "a", "1")
+    ini.set("s", "b", "2")
+    ini.set("", "c", "3")
+    same(t, ini.toText(), "a = 1\nc = 3\n\n[s]\nb = 2\n")
+    for key in ["", "a=b", "a:b", "[a", ";a", "#a", " a", "a ", "a\nb"] { expectFalse(t, ini.set("s", *key, "1")) }
+    expectFalse(t, ini.set("a]b", "k", "1"))
+    expectEq(t, ini.keys("s").length() as i64, 1)
+}
+
+fn windows(t: *T) {
+    local text = "\xEF\xBB\xBF[a]\r\nx = 1\r\n"
+    local ini = read(text)
+    same(t, ini.getOr("a", "x", ""), "1")
+    ini.set("a", "y", "2")
+    same(t, ini.toText(), "[a]\r\nx = 1\r\ny = 2\r\n")
+}
+
+fn refused(t: *T) {
+    for text in ["ok = 1\nword\n", "\n= 1\n", "\n[a\n", "\n[]\n", "\n[a] b\n"] {
+        local s = String(*text)
+        local result = parseIni(&s)
+        expectTrue(t, result.isErr())
+        if result.isErr() { expectEq(t, result.unwrapErr().line as i64, 2) }
+    }
+}
+
+/// Whatever value is set comes back from the text, with and without comments behind values.
+fn roundTrip(t: *T) {
+    local random = Xoshiro256(1)
+    local alphabet = "ab \t\"'\\;#=:[]\n\rn"
+    local wrong = 0
+    for i in 0..5000 {
+        local value = String()
+        for k in 0..random.below(8) { value.push(alphabet[random.below(alphabet.len as u64) as usize]) }
+        local ini = read("[s]\nk = \"old\" \n")
+        ini.set("s", "k", value.asStr())
+        ini.set("s", "new", value.asStr())
+        local text = ini.toText()
+        for inlineComments in [false, true] {
+            local again = parseIni(&text, *inlineComments).unwrap()
+            if !again.getOr("s", "k", "none").equals(&value) || !again.getOr("s", "new", "none").equals(&value) { wrong++ }
+        }
+    }
+    expectEq(t, wrong, 0)
+}
+
+@entry fn main() -> i32 {
+    local s = Suite { }
+    suiteInit(&s)
+    test(&s, "reading", reading)
+    test(&s, "numbers and booleans", typed)
+    test(&s, "quotes", quotes)
+    test(&s, "comments behind values", comments)
+    test(&s, "changing", changing)
+    test(&s, "a new file", fresh)
+    test(&s, "line ends and byte order mark", windows)
+    test(&s, "what is refused", refused)
+    test(&s, "values come back", roundTrip)
+    return suiteRun(&s)
+}

@@ -1,0 +1,23 @@
+// Unit tests: loading and saving a file.
+from "std" import String, files, format, sysClockNanos, Suite, T, suiteInit, test, suiteRun, expectEq, expectTrue
+from "../index" import Ini, loadIni
+
+fn saving(t: *T) {
+    local path = format("xl-ini-{}.ini", sysClockNanos())
+    local ini = Ini()
+    ini.set("a", "b", "c")
+    expectTrue(t, ini.save(&path))
+    local again = loadIni(&path).unwrap()
+    expectTrue(t, again.getOr("a", "b", "").equals("c"))
+    files.removeFile(&path)
+    local gone = loadIni(&path)
+    expectTrue(t, gone.isErr())
+    expectEq(t, gone.unwrapErr().line as i64, 0)
+}
+
+@entry fn main() -> i32 {
+    local s = Suite { }
+    suiteInit(&s)
+    test(&s, "saving and loading", saving)
+    return suiteRun(&s)
+}
