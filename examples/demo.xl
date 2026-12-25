@@ -1,6 +1,6 @@
 // The examples of README.md; test/demo.out holds what this prints.
 from "std" import print, println, String
-from "../index" import parseIni
+from "../src/index" import parseIni
 
 @entry fn main() -> i32 {
     local text = String("; who may connect\n[server]\nhost = localhost\nport = 8080\n\n[log]\nverbose = yes\n")
